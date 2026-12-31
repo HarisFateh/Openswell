@@ -2,7 +2,7 @@
 
 A real-time ocean in the browser. Tap the water to splash it, with sound, and change the wind, swell, depth, gravity, viscosity and light.
 
-**Live site:** https://harisfateh.github.io/openswell/
+**Live site:** https://harisfateh.github.io/Openswell/
 
 Plain JavaScript and WebGL 2. No build step, no libraries, no image or audio files. To run it locally, open `index.html`.
 
