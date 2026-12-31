@@ -30,10 +30,22 @@
   let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { /* storage blocked */ }
   const P = { ...DEFAULTS };
   const PLACES = { sea: 'Open sea', beach: 'Beach', rocks: 'Rocky shore' };
+  const CITIES = [ // name, latitude, longitude, time zone
+    ['Athens', 37.98, 23.73, 'Europe/Athens'], ['Cape Town', -33.92, 18.42, 'Africa/Johannesburg'], ['Delhi', 28.61, 77.21, 'Asia/Kolkata'],
+    ['Dubai', 25.2, 55.27, 'Asia/Dubai'], ['Helsinki', 60.17, 24.94, 'Europe/Helsinki'], ['Honolulu', 21.31, -157.86, 'Pacific/Honolulu'],
+    ['Karachi', 24.86, 67.01, 'Asia/Karachi'], ['Kyiv', 50.45, 30.52, 'Europe/Kiev'], ['London', 51.51, -0.13, 'Europe/London'],
+    ['Los Angeles', 34.05, -118.24, 'America/Los_Angeles'], ['Nairobi', -1.29, 36.82, 'Africa/Nairobi'], ['New York', 40.71, -74.01, 'America/New_York'],
+    ['Paris', 48.86, 2.35, 'Europe/Paris'], ['Reykjavik', 64.15, -21.94, 'Atlantic/Reykjavik'], ['São Paulo', -23.55, -46.63, 'America/Sao_Paulo'],
+    ['Singapore', 1.35, 103.82, 'Asia/Singapore'], ['Stockholm', 59.33, 18.07, 'Europe/Stockholm'], ['Sydney', -33.87, 151.21, 'Australia/Sydney'],
+    ['Tokyo', 35.68, 139.69, 'Asia/Tokyo'], ['Tromsø', 69.65, 18.96, 'Europe/Oslo']];
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const home = (CITIES.find(c => c[3] === here || (here === 'Europe/Kyiv' && c[0] === 'Kyiv') || (here === 'Asia/Calcutta' && c[0] === 'Delhi')) || CITIES[4])[0];
+  P.city = CITIES.some(c => c[0] === saved.city) || (saved.city === 'me' && Array.isArray(saved.me)) ? saved.city : home;
+  P.me = Array.isArray(saved.me) && saved.me.every(Number.isFinite) ? saved.me.slice(0, 2) : null; P.names = saved.names === true;
   P.place = PLACES[saved.place] ? saved.place : 'sea'; P.night = saved.night === true;
   for (const [k, , lo, hi] of CONTROLS) if (Number.isFinite(saved[k])) P[k] = Math.min(hi, Math.max(lo, saved[k]));
   let volume = Number.isFinite(saved.volume) ? Math.min(1, Math.max(0, saved.volume)) : 0.7;
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ ...P, volume })); } catch (e) { /* fine */ } };
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ ...P, sky: undefined, volume })); } catch (e) { /* fine */ } };
 
   // ----------------------------------------------------------------- setup
   const MAX = 9000;
@@ -45,7 +57,7 @@
   const still = matchMedia('(prefers-reduced-motion: reduce)');
 
   const shore = () => P.place === 'sea' ? null : coast;
-  let armed = 0; // the shore needs a moment of waves before it looks alive
+  let paused = false, armed = 0; // the shore needs a moment of waves before it looks alive
 
   // -------------------------------------------------------------------- UI
   const inputs = {};
@@ -62,11 +74,70 @@
   };
   function changed(key) {
     if (key === 'place') { drops.length = 0; later.length = 0; view(); rebuild = true; }
+    if (key === 'night') { cam.pitch = Math.max(-0.75, Math.min(1.45, cam.pitch + (P.night ? 0.2 : -0.2))); }
     names(); save();
   }
   function names() {
-    $('sun').previousElementSibling.firstChild.textContent = P.night ? 'Moon height' : 'Sun height';
+    $('sun').hidden = $('sun').previousElementSibling.hidden = P.night; // at night the Moon is where it really is
+    $('night').hidden = !P.night; refreshSky();
   }
+
+  // ------------------------------------------------------------- night sky
+  // The chosen moment, or null to follow the clock. The clock is checked against
+  // the time this site's own server reports, in case the device is set wrong.
+  let chosen = null, clockOff = 0, clockFrom = 'your device', skyKey = '', skyText = '';
+  const spot = () => P.city === 'me' && P.me ? { lat: P.me[0], lon: P.me[1], tz: here, name: 'your location' }
+    : (([name, lat, lon, tz]) => ({ name, lat, lon, tz }))(CITIES.find(c => c[0] === P.city) || CITIES[4]);
+  const parts = (ms, tz) => Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(ms).map(q => [q.type, q.value]));
+  const asUTC = q => Date.UTC(q.year, q.month - 1, q.day, q.hour, q.minute, q.second);
+  const wall = (ms, tz) => { const q = parts(ms, tz); return `${q.year}-${q.month}-${q.day}T${q.hour}:${q.minute}`; };
+  function fromWall(text, tz) { // local wall-clock time at the chosen place to an instant
+    const want = Date.parse(text + ':00Z'); if (!Number.isFinite(want)) return null;
+    let t = want; for (let i = 0; i < 3; i++) t += want - asUTC(parts(Math.floor(t / 1000) * 1000, tz)); return t;
+  }
+  const say = (ms, tz, o) => new Intl.DateTimeFormat('en-GB', { timeZone: tz, hourCycle: 'h23', ...o }).format(ms);
+  function refreshSky(force) {
+    if (!P.night) return;
+    const at = spot(), now = Date.now() + clockOff, live = chosen === null;
+    let t = live ? now : chosen, waiting = false;
+    if (live && Astro.altitude(now, at.lat, at.lon, 'Sun') > -8) { t = Astro.nextDark(Math.ceil(now / 6e5) * 6e5, at.lat, at.lon); waiting = true; }
+    P.sky = Astro.sky(t, at.lat, at.lon);
+    const key = `${Math.floor(t / 6e4)}|${at.lat}|${at.lon}|${live}|${clockFrom}`; if (key === skyKey && !force) return; skyKey = key;
+    if (document.activeElement !== $('when')) $('when').value = wall(t, at.tz);
+    $('now').setAttribute('aria-pressed', live);
+    const up = P.sky.moon[1] > 0, turn = Astro.nextRise(t, at.lat, at.lon, !up), clock = { hour: '2-digit', minute: '2-digit' };
+    const sunUp = Astro.altitude(t, at.lat, at.lon, 'Sun');
+    const when = say(t, at.tz, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', ...clock });
+    skyText = `Sky over ${at.name}, ${when}`;
+    $('moon').textContent = `${Astro.phaseName(P.sky.age)}, ${Math.round(P.sky.lit * 100)}% lit, ` + (up ? `up now${turn ? `, sets ${say(turn, at.tz, clock)}` : ''}.` : `below the horizon${turn ? `, rises ${say(turn, at.tz, clock)}` : ''}.`);
+    $('note').textContent = waiting ? (sunUp < -11 ? 'It is not dark there yet, so this is the next dark moment.' : 'It does not get fully dark there now, so this is the darkest moment ahead.')
+      : live ? `Live, using the time from ${clockFrom}.` : sunUp > -4 ? 'The Sun is up at that time. The stars are drawn as if it were dark.' : 'Fixed at the time you chose.';
+    stats();
+  }
+  $('city').innerHTML = CITIES.map(c => `<option>${c[0]}</option>`).join('') + '<option value="me">My location</option>'; $('city').value = P.city;
+  $('city').addEventListener('change', () => {
+    const v = $('city').value, wallNow = chosen === null ? null : wall(chosen, spot().tz);
+    const go = () => { if (wallNow) chosen = fromWall(wallNow, spot().tz); refreshSky(true); save(); };
+    if (v !== 'me') { P.city = v; go(); return; }
+    if (!navigator.geolocation) { $('city').value = P.city; $('note').textContent = 'This browser does not share its location. Pick the nearest city.'; return; }
+    $('note').textContent = 'Asking your browser for your location.';
+    navigator.geolocation.getCurrentPosition(g => { // kept in this browser only, rounded to about 1 km
+      P.me = [Math.round(g.coords.latitude * 100) / 100, Math.round(g.coords.longitude * 100) / 100]; P.city = 'me'; go();
+    }, () => { $('city').value = P.city; $('note').textContent = 'Location was not shared. Pick the nearest city.'; }, { timeout: 15000 });
+  });
+  $('when').addEventListener('input', () => { const t = fromWall($('when').value, spot().tz); if (t !== null) { chosen = t; refreshSky(true); } });
+  $('when').addEventListener('blur', () => refreshSky(true));
+  $('now').addEventListener('click', () => { chosen = null; refreshSky(true); });
+  $('names').checked = P.names; $('names').addEventListener('change', () => { P.names = $('names').checked; save(); });
+  if (location.protocol.startsWith('http')) {
+    const sent = Date.now();
+    fetch(`${location.pathname}?clock=${sent}`, { method: 'HEAD', cache: 'no-store' }).then(r => {
+      const t = Date.parse(r.headers.get('date')), got = Date.now(); if (!r.ok || !Number.isFinite(t) || got - sent > 8000) return;
+      const off = t + 500 - (sent + got) / 2; clockOff = Math.abs(off) > 3000 ? off : 0; clockFrom = "this site's server"; refreshSky(true);
+    }).catch(() => { /* the device clock will do */ });
+  }
+  setInterval(() => { if (!paused && chosen === null) refreshSky(); }, 1000);
+
   choices('place', 'place', Object.entries(PLACES)); choices('time', 'night', [[false, 'Day'], [true, 'Night']]);
   function show() {
     for (const [k, , , , , , fmt, log] of CONTROLS) {
@@ -102,7 +173,6 @@
   });
   soundLabel();
 
-  let paused = false;
   function pause(v) { paused = v; $('pause').textContent = v ? 'Play' : 'Pause'; v ? audio.suspend() : audio.resume(); }
   $('pause').addEventListener('click', () => pause(!paused));
   function panel(open) { $('panel').hidden = !open; $('settings').setAttribute('aria-expanded', open); }
@@ -116,6 +186,7 @@
   const cam = { pos: [0, 4, 0], yaw: 0, pitch: -0.13, fov: 0.85, lift: 0 };
   function view() {
     const s = shore(); cam.pitch = !s ? -0.13 : P.place === 'beach' ? -0.17 : -0.24; cam.yaw = s ? (P.place === 'beach' ? 0.5 : 0.12) : 0; cam.fov = 0.85;
+    if (P.night) cam.pitch += 0.2; // more sky
     if (s) { s.setPlace(P.place); armed = 9; }
   }
   // Height of whatever is on top at a point: open sea, shore water or land.
@@ -270,7 +341,7 @@
     if (Math.hypot(dx, dy) > 8) grab.moved = true;
     if (!grab.moved) return;
     const k = cam.fov / canvas.clientHeight;
-    cam.yaw = grab.yaw - dx * k; cam.pitch = Math.max(-0.75, Math.min(0.2, grab.pitch + dy * k));
+    cam.yaw = grab.yaw - dx * k; cam.pitch = Math.max(-0.75, Math.min(1.45, grab.pitch + dy * k));
   });
   canvas.addEventListener('pointerup', e => {
     if (!grab || e.pointerId !== grab.id) return;
@@ -290,17 +361,54 @@
       const a = (shore() ? 0 : cam.yaw) + (Math.random() - 0.5) * 0.5, r = (shore() ? 24 : 12) + 8 * Math.random();
       splash(Math.sin(a) * r, -Math.cos(a) * r, 0.8 + Math.random() * 0.7); $('hint').classList.add('gone');
     } else if (e.key === 'ArrowLeft') cam.yaw -= 0.08; else if (e.key === 'ArrowRight') cam.yaw += 0.08;
-    else if (e.key === 'ArrowUp') cam.pitch = Math.min(0.2, cam.pitch + 0.04);
+    else if (e.key === 'ArrowUp') cam.pitch = Math.min(1.45, cam.pitch + 0.04);
     else if (e.key === 'ArrowDown') cam.pitch = Math.max(-0.75, cam.pitch - 0.04);
     else return;
     e.preventDefault();
   });
+
+  // ---------------------------------------------------- names over the sky
+  const chart = $('chart'), pen = chart.getContext('2d'), POINTS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  let drawn = false;
+  const lift = d => { const v = [d[0], d[1] + 0.00029 / (Math.max(d[1], 0) + 0.04), d[2]], l = Math.hypot(...v); return v.map(c => c / l); };
+  const starDirs = SkyData.named.map(n => Astro.dirOf(n[1], n[2])), conDirs = SkyData.constellations.map(n => Astro.dirOf(n[1], n[2]));
+  const figures = SkyData.lines.flat().map(l => { const q = []; for (let i = 0; i < l.length; i += 2) q.push(Astro.dirOf(l[i], l[i + 1])); return q; });
+  function names2D() {
+    if (!P.night || !P.names) { if (drawn) { pen.clearRect(0, 0, chart.width, chart.height); drawn = false; } return; }
+    const W = innerWidth, H = innerHeight, k = Math.min(devicePixelRatio || 1, 2), m = gfx.camera(cam), M = P.sky.matrix;
+    if (chart.width !== Math.round(W * k) || chart.height !== Math.round(H * k)) { chart.width = Math.round(W * k); chart.height = Math.round(H * k); }
+    pen.setTransform(k, 0, 0, k, 0, 0); pen.clearRect(0, 0, W, H); drawn = true;
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const put = v => { const z = dot(v, m.F); return z < 0.05 ? null : [(dot(v, m.R) / z / m.tx + 1) * W / 2, (1 - dot(v, m.U) / z / m.ty) * H / 2]; };
+    const real = d => lift(Astro.mul(M, d));
+    pen.strokeStyle = 'rgb(150 190 230 / .38)'; pen.lineWidth = 1; pen.beginPath();
+    for (const l of figures) { let was = null; for (const d of l) { const v = real(d), q = v[1] > 0.005 ? put(v) : null; if (q && was) { pen.moveTo(...was); pen.lineTo(...q); } was = q; } }
+    pen.stroke(); pen.textAlign = 'center';
+    const used = [], write = (text, q, dy, font, col) => { // skip a name rather than print it over another
+      if (!q || q[0] < -40 || q[0] > W + 40 || q[1] < 0 || q[1] > H) return;
+      pen.font = font; const w = pen.measureText(text).width / 2 + 4, x = q[0], y = q[1] + dy;
+      if (used.some(b => Math.abs(b[0] - x) < b[2] + w && Math.abs(b[1] - y) < 15)) return;
+      used.push([x, y, w]); pen.fillStyle = col; pen.fillText(text, x, y);
+    };
+    const face = getComputedStyle(document.body).fontFamily;
+    if (P.sky.moon[1] > 0) write('Moon', put(lift(P.sky.moon)), 26, `600 14px ${face}`, '#fff');
+    for (const p of P.sky.planets) { const v = real(p.dir); if (v[1] > 0.005) write(p.name, put(v), 20, `600 14px ${face}`, '#ffdf9e'); }
+    SkyData.named.forEach((n, i) => { const v = real(starDirs[i]); if (v[1] > 0.02 && n[3] < 1 + 1.3 * (1.15 - cam.fov) / 0.8 + 0.6) write(n[0], put(v), 18, `13px ${face}`, 'rgb(255 255 255 / .85)'); });
+    SkyData.constellations.forEach((n, i) => { const v = real(conDirs[i]); if (v[1] > 0.06) write(n[0], put(v), 0, `italic 14px ${face}`, 'rgb(165 205 240 / .8)'); });
+    const s = P.sky.lat >= 0 ? -1 : 1; // compass points along the horizon
+    POINTS.forEach((n, i) => { const a = i * Math.PI / 4; write(n, put([s * Math.sin(a), 0, -s * Math.cos(a)]), -8, `600 14px ${face}`, '#9fe3dc'); });
+  }
 
   // ------------------------------------------------------------------ loop
   let last = performance.now(), time = 0, slow = 0, level = 0, foam = 0;
   function build() {
     sea.build(P); rebuild = false;
     if (shore()) { coast.build(P, sea.Hs, sea.Tp, Physics.waveNumber); while (armed > 0) { coast.step(1 / 30); armed -= 1 / 30; } }
+    stats();
+  }
+  function stats() {
+    if (sea.Hs === undefined) return;
+    $('sky').textContent = P.night ? skyText : '';
     $('stats').textContent = `${shore() ? 'Offshore wave' : 'Wave'} height ${sea.Hs.toFixed(1)} m, period ${sea.Tp.toFixed(1)} s, wavelength ${sea.wavelength.toFixed(0)} m`;
   }
   function advance(dt) {
@@ -326,6 +434,7 @@
     if (raw > 0.024 && raw < 0.5) slow++; else slow = Math.max(0, slow - 0.5); // drop resolution on slower machines
     if (slow > 45 && gfx.scale > 0.45) { gfx.scale *= 0.8; slow = 0; }
     gfx.resize(); gfx.draw(sea, cam, P, time, drops.length, shore());
+    names2D();
   }
   view(); build(); advance(0.02);
   requestAnimationFrame(frame);

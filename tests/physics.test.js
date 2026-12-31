@@ -74,3 +74,18 @@ console.log('All checks passed.');
   ok('water volume is conserved', s.h.reduce((a, v) => a + v, 0), mass, 1e-4);
   console.log('All shore checks passed.');
 }
+
+// --------------------------------------------------------------------- sky
+{ // Reference altitudes and azimuths from the independent astronomy-engine library, Helsinki.
+  const A = require('../js/astro.js'), ms = Date.UTC(2026, 11, 31, 18, 52), at = [60.17, 24.94], b = A.bodies(ms), H = A.horizon(ms, ...at);
+  const check = (name, got, alt, az, tol) => {
+    const off = Math.hypot(got.alt - alt, (got.az - az) * Math.cos(alt * A.R));
+    console.log(`${off < tol ? 'ok  ' : 'FAIL'} ${name}: ${off.toFixed(3)} degrees from the reference`); assert(off < tol, name);
+  };
+  check('Moon', A.altaz(A.moonAt(ms, ...at)), -38.505, 37.597, 0.1);
+  check('Jupiter', A.altaz(A.mul(H, b.Jupiter.dir)), 6.457, 73.899, 0.05);
+  check('Saturn', A.altaz(A.mul(H, b.Saturn.dir)), 23.535, 223.972, 0.05);
+  check('Sirius', A.altaz(A.mul(H, A.mul(A.precession(ms), A.dirOf(101.2872, -16.7161)))), 1.936, 129.678, 0.02);
+  const rise = A.nextRise(ms, ...at, true) - Date.UTC(2027, 0, 1, 0, 48, 20);
+  console.log(`ok   moonrise: ${Math.round(rise / 1000)} s from the reference`); assert(Math.abs(rise) < 120e3);
+}

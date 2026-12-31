@@ -4,18 +4,23 @@
 
   const SKY = `
 uniform vec3 uSun, uSunCol, uZen, uHor, uGlow;
-uniform float uTime,uNight;
+uniform float uTime,uNight; uniform vec4 uDusk;
 vec3 sky(vec3 d){
   float y=max(d.y,0.);
   float s=max(dot(d,uSun),0.);
   vec3 c=mix(uHor,uZen,1.-exp(-y*3.6));
   c+=uGlow*(pow(s,6.)*.32+pow(s,48.)*.5)*exp(-y*1.6);
+  if(uDusk.w>0.){ // last light of the Sun below the horizon, on the side where it went down
+    float a=dot(normalize(d.xz+1e-4),uDusk.xy)*.5+.5;
+    c+=uDusk.w*(vec3(.50,.20,.07)*pow(a,5.)*exp(-y*9.)*uDusk.z+vec3(.05,.10,.20)*(.35+.65*a)*exp(-y*2.2));
+  }
   return c;
 }
 float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
 float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
   return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
 float fbm(vec2 p){float a=.5,s=0.;for(int i=0;i<5;i++){s+=a*noise(p);p=mat2(1.6,1.2,-1.2,1.6)*p;a*=.5;}return s;}
+float cloud(vec3 d){vec2 q=d.xz/(d.y+.12);return smoothstep(.5,.85,fbm(q*vec2(.55,1.1)+uTime*.004))*smoothstep(.01,.22,d.y);}
 vec3 tone(vec3 c){
   c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14);
   return pow(clamp(c,0.,1.),vec3(1./2.2))+(hash(gl_FragCoord.xy)-.5)/200.;
@@ -65,30 +70,30 @@ void main(){vP=aPos*2.-1.;gl_Position=vec4(vP,.99999,1.);}`;
   const SKY_FS = `#version 300 es
 precision highp float;
 in vec2 vP; out vec4 o;
-uniform vec3 uR,uU,uF; uniform vec2 uTan;
+uniform vec3 uR,uU,uF,uReal; uniform vec2 uTan; uniform mat3 uEq; uniform sampler2D uMW; uniform float uMoonR,uFaint;
 ${SKY}
 void main(){
   vec3 d=normalize(uF+uR*vP.x*uTan.x+uU*vP.y*uTan.y);
   vec3 c=sky(d);
   float s=dot(d,uSun);
   if(uNight>.5){
-    vec3 e=normalize(cross(uSun,vec3(0.,1.,0.))),t=cross(e,uSun);
-    vec2 m=vec2(dot(d,e),dot(d,t))/.022; float r=length(m);
-    if(s>0.&&r<1.1){ float n=fbm(m*1.7+4.); c=mix(c,vec3(1.05,1.02,.94)*mix(.55,1.,smoothstep(.35,.6,n))*(1.-.25*r*r),smoothstep(1.,.93,r)); }
-    else {
-      vec2 q=vec2(atan(d.x,-d.z)*60.*max(.25,sqrt(1.-d.y*d.y)),asin(clamp(d.y,-1.,1.))*60.);
-      for(int k=0;k<2;k++){ vec2 p=q*(k==0?1.:2.3)+float(k)*31.,i=floor(p); float h=hash(i);
-        vec2 o=vec2(hash(i+3.1),hash(i+7.7))*.7+.15; float a=length(fract(p)-o);
-        float w=.75+.25*sin(uTime*(1.5+3.*h)+h*90.);
-        c+=mix(vec3(.75,.85,1.1),vec3(1.1,.95,.8),hash(i+5.))*step(k==0?.80:.72,h)*smoothstep(k==0?.085:.12,.0,a)*w*(k==0?1.1:.5)*smoothstep(.02,.35,d.y)*(1.-.8*pow(max(s,0.),40.)); }
-      float band=exp(-pow(dot(d,normalize(vec3(.6,.45,.66)))*3.2,2.)); // the Milky Way
-      c+=vec3(.030,.032,.045)*band*fbm(q*.09+3.)*1.8*smoothstep(.03,.4,d.y);
+    vec3 q=uEq*d; vec2 mw=vec2(atan(q.y,q.x)/6.28318+.5,.5-asin(clamp(q.z,-1.,1.))/3.14159);
+    float band=textureLod(uMW,mw,0.).r; // the Milky Way's real outline, with invented fine grain
+    vec2 gp=q.xy/(1.2+abs(q.z))*9.+q.z*5.;
+    c+=vec3(.105,.108,.135)*band*(.45+1.1*fbm(gp))*uFaint*smoothstep(.02,.45,d.y);
+    if(uMoonR>0.&&s>.9){
+      vec3 e=normalize(cross(uSun,vec3(0.,1.,0.))),t=cross(e,uSun);
+      vec2 m=vec2(dot(d,e),dot(d,t))/uMoonR; float r=dot(m,m);
+      if(r<1.1){ // a ball lit by the Sun, so the phase and its tilt come out by themselves
+        vec3 n=e*m.x+t*m.y-uSun*sqrt(max(0.,1.-r));
+        float lit=smoothstep(-.03,.16,dot(n,uReal)),sea=fbm(m*1.7+4.);
+        vec3 face=vec3(1.05,1.0,.92)*mix(.55,1.,smoothstep(.35,.6,sea))*(.05+.98*lit);
+        c=mix(c,max(c,face),smoothstep(1.,.88,r));
+      }
     }
   } else c+=uSunCol*6.*smoothstep(.99990,.99996,s);
   if(d.y>.005){
-    vec2 q=d.xz/(d.y+.12);
-    float m=smoothstep(.5,.85,fbm(q*vec2(.55,1.1)+uTime*.004));
-    m*=smoothstep(.01,.22,d.y)*(uNight>.5?.3:.55);
+    float m=cloud(d)*(uNight>.5?.3:.55);
     vec3 lit=mix(uHor,uSunCol*.55+uHor*.5,.45+.4*pow(max(s,0.),4.));
     c=mix(c,lit,m);
   }
@@ -245,6 +250,36 @@ void main(){
   o=vec4(tone(c),1.);
 }`;
 
+  // One point per catalogue star. Position comes from the sky matrix for the chosen
+  // moment and place, colour from the star's B-V index, size and glow from magnitude.
+  const STAR_VS = `#version 300 es
+precision highp float;
+in vec4 aS; in vec2 aC;
+uniform mat4 uVP; uniform vec3 uCam; uniform mat3 uSkyM; uniform float uH,uMoonR,uFaint;
+out vec3 vC; out float vR;
+${SKY.split('vec3 tone(')[0]}
+void main(){
+  vec3 d=uSkyM*aS.xyz;
+  d=normalize(d+vec3(0.,.00029/(max(d.y,0.)+.04),0.)); // refraction lifts stars near the horizon
+  gl_Position=uVP*vec4(uCam+d*5000.,1.); gl_Position.z=gl_Position.w*.99998;
+  float planet=step(5.,aC.x),bv=planet>.5?aC.x-10.:aC.x;
+  float mag=aS.w+.13*(1./(max(d.y,0.)+.04)-1.)*step(0.,d.y); // more air in the way, fainter
+  float lim=mix(4.3,6.6,uFaint),a=clamp(1.5*pow(10.,-.13*(mag-1.6)),0.,2.2)*(1.-smoothstep(lim-1.,lim+.4,mag));
+  float w=(1.-planet)*mix(.45,.08,smoothstep(0.,.7,d.y));
+  a*=1.-w+w*sin(uTime*(5.+4.*aC.y)+aC.y*90.);
+  a*=1.-.9*cloud(vec3(d.x,max(d.y,.001),d.z));
+  if(d.y<-.002||(uMoonR>0.&&dot(d,uSun)>cos(uMoonR)))a=0.;
+  vec3 blue=vec3(.66,.79,1.15),white=vec3(1.,.98,.96),red=vec3(1.18,.72,.45);
+  vC=(bv<.45?mix(blue,white,clamp((bv+.25)/.7,0.,1.)):mix(white,red,clamp((bv-.45)/1.25,0.,1.)))*a;
+  vR=1.; gl_PointSize=a<=.01?0.:max(uH/700.*clamp(3.4+1.7*(3.2-mag),3.,14.),2.4);
+  if(a<=.01)gl_Position=vec4(2.,2.,2.,1.);
+}`;
+  const STAR_FS = `#version 300 es
+precision highp float;
+in vec3 vC; in float vR; out vec4 o;
+void main(){vec2 p=gl_PointCoord*2.-1.;float r=dot(p,p);if(r>1.)discard;
+  o=vec4(vC*(exp(-r*6.)+.2*(1.-r)*(1.-r)),1.);}`;
+
   const DROP_VS = `#version 300 es
 in vec4 aP; in vec2 aQ; uniform mat4 uVP; uniform float uPx; out float vA,vM;
 void main(){gl_Position=uVP*vec4(aP.xyz,1.);gl_PointSize=clamp(aP.w*uPx/gl_Position.w,1.2,260.);vA=aQ.x;vM=aQ.y;}`;
@@ -295,7 +330,14 @@ void main(){
     return [1, 2, 3, 4].map(j => mix(a[j], b[j], t));
   }
 
-  const NIGHT = [[.006, .011, .030], [.020, .034, .066], [.52, .60, .74], [.055, .065, .095]];
+  // Night light: zenith, horizon, moonlight, glow round the Moon. Starlight alone is
+  // kept a little brighter than the eye would see it, so the water stays visible.
+  function nightLight(sky) {
+    const up = Math.max(0, Math.min(1, (sky.moon[1] + 0.02) / 0.25)), k = up * Math.pow(sky.lit, 1.3), low = 1 - Math.min(1, Math.max(0, sky.moon[1]) / 0.35);
+    const amb = 0.95 + 0.25 * k;
+    return [[.006 * amb, .011 * amb, .030 * amb], [.020 * amb, .034 * amb, .066 * amb],
+      [(.52 + .16 * low) * k, .60 * k, (.74 - .30 * low) * k], [.055 * k, .065 * k, .095 * k], k];
+  }
 
   class Renderer {
     constructor(canvas, maxDrops) {
@@ -307,6 +349,7 @@ void main(){
       this.sea = program(gl, SEA_VS, SEA_FS);
       this.land = program(gl, LAND_VS, LAND_FS);
       this.drop = program(gl, DROP_VS, DROP_FS);
+      this.star = program(gl, STAR_VS, STAR_FS);
 
       const C = 300, R = 420, v = new Float32Array((C + 1) * (R + 1) * 2), ix = new Uint32Array(C * R * 6);
       for (let j = 0, o = 0; j <= R; j++) for (let i = 0; i <= C; i++) { v[o++] = i / C; v[o++] = j / R; }
@@ -322,9 +365,24 @@ void main(){
       this.dropVAO = this.vao(this.drop, this.dropData, [['aP', 4, 24, 0], ['aQ', 2, 24, 16]]);
       this.dropBuf = this.lastBuf;
 
+      const raw = atob(SkyData.stars), n = SkyData.count, st = new Float32Array((n + 5) * 6), D = Math.PI / 180;
+      const by = i => raw.charCodeAt(i), dv = new DataView(Uint8Array.from({ length: raw.length }, (_, i) => by(i)).buffer);
+      for (let i = 0; i < n; i++) {
+        const v = Astro.dirOf(dv.getUint16(i * 6, true) / 65536 * 360, dv.getInt16(i * 6 + 2, true) / 32767 * 90);
+        st.set([v[0], v[1], v[2], by(i * 6 + 4) / 25 - 2, by(i * 6 + 5) / 80 - 0.5, (i * 0.618034) % 1], i * 6);
+      }
+      this.starCount = n + 5; this.starFixed = n;
+      this.starVAO = this.vao(this.star, st, [['aS', 4, 24, 0], ['aC', 2, 24, 16]]); this.starBuf = this.lastBuf;
+
       this.tex = {};
       for (const k of ['uD0', 'uD1', 'uN0', 'uN1', 'uN2']) this.tex[k] = this.texture(128, gl.REPEAT, this.mips);
       this.tex.uS = this.texture(256, gl.CLAMP_TO_EDGE, false);
+      const mw = gl.createTexture(), pic = new Image(); this.tex.uMW = { t: mw };
+      gl.bindTexture(gl.TEXTURE_2D, mw); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      const mode = { WRAP_S: gl.REPEAT, WRAP_T: gl.CLAMP_TO_EDGE, MIN_FILTER: gl.LINEAR, MAG_FILTER: gl.LINEAR };
+      for (const k in mode) gl.texParameteri(gl.TEXTURE_2D, gl['TEXTURE_' + k], mode[k]);
+      pic.onload = () => { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, mw); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pic); };
+      pic.src = SkyData.milkyWay;
       this.tex.uB = this.texture(512, gl.REPEAT, this.mips, 768, gl.CLAMP_TO_EDGE);
       this.tex.uQ0 = this.texture(192, gl.REPEAT, false, 128, gl.CLAMP_TO_EDGE);
       this.tex.uQ1 = this.texture(192, gl.REPEAT, false, 128, gl.CLAMP_TO_EDGE);
@@ -384,13 +442,21 @@ void main(){
         if (shore.bedDirty) { this.upload('uB', shore.bed); shore.bedDirty = false; }
         this.upload('uQ0', shore.t0); this.upload('uQ1', shore.t1);
       }
-      // At night the same slider moves the moon, which never quite sets.
-      const deg = p.night ? Math.max(4, p.sun) : p.sun, el = deg * Math.PI / 180, az = 0.22, L = p.night ? NIGHT : lightAt(p.sun);
-      const sun = [Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)];
+      // By night the light is the real Moon, when it is up.
+      const N = p.night ? p.sky : null, el = p.sun * Math.PI / 180, az = 0.22, L = N ? nightLight(N) : lightAt(p.sun);
+      const sun = N ? N.moon : [Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)];
+      let dusk = [0, 0, 0, 0], faint = 0;
+      const MOON = 0.0113; // 2.5 times its true size, so that the phase can be read
+      if (N) {
+        const low = Math.asin(N.sun[1]) * 57.2958, l = Math.hypot(N.sun[0], N.sun[2]) || 1, w = Math.max(0, Math.min(1, (Math.min(low, -5) + 17) / 12));
+        dusk = [N.sun[0] / l, N.sun[2] / l, Math.max(0, Math.min(1, (low + 13) / 7)), w * w];
+        faint = Math.max(0, 1 - 0.75 * L[4] - 0.8 * w * w);
+      }
       const common = g => {
         gl.useProgram(g.p); const u = g.u;
         gl.uniform3fv(u.uSun, sun); gl.uniform3fv(u.uZen, L[0]); gl.uniform3fv(u.uHor, L[1]);
-        gl.uniform3fv(u.uSunCol, L[2]); gl.uniform3fv(u.uGlow, L[3]); gl.uniform1f(u.uTime, time); gl.uniform1f(u.uNight, p.night ? 1 : 0);
+        gl.uniform3fv(u.uSunCol, L[2]); gl.uniform3fv(u.uGlow, L[3]); gl.uniform1f(u.uTime, time); gl.uniform1f(u.uNight, p.night ? 1 : 0); gl.uniform4fv(u.uDusk, dusk);
+        gl.uniform1f(u.uFaint, faint); gl.uniform1f(u.uMoonR, N && N.moon[1] > -0.02 ? MOON : 0);
         gl.uniform1f(u.uShore, shore ? 1 : 0);
         return u;
       };
@@ -432,7 +498,24 @@ void main(){
 
       u = common(this.sky);
       gl.uniform3fv(u.uR, m.R); gl.uniform3fv(u.uU, m.U); gl.uniform3fv(u.uF, m.F); gl.uniform2f(u.uTan, m.tx, m.ty);
+      if (N) {
+        const M = N.matrix; gl.uniform3fv(u.uReal, N.sun); bind(u);
+        gl.uniformMatrix3fv(u.uEq, false, new Float32Array(M.flat())); // rows as columns: the inverse
+      }
       gl.bindVertexArray(this.skyVAO); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      if (N) {
+        const M = N.matrix; u = common(this.star);
+        gl.uniformMatrix4fv(u.uVP, false, m.vp); gl.uniform3fv(u.uCam, cam.pos); gl.uniform1f(u.uH, this.canvas.height);
+        gl.uniformMatrix3fv(u.uSkyM, false, new Float32Array([0, 1, 2].flatMap(j => [M[0][j], M[1][j], M[2][j]])));
+        gl.bindVertexArray(this.starVAO);
+        if (this.skySeen !== N) {
+          this.skySeen = N; gl.bindBuffer(gl.ARRAY_BUFFER, this.starBuf);
+          const tint = { Mercury: 0.9, Venus: 0.7, Mars: 1.6, Jupiter: 0.8, Saturn: 1.0 };
+          gl.bufferSubData(gl.ARRAY_BUFFER, this.starFixed * 24, new Float32Array(N.planets.flatMap(q => [...q.dir, q.mag, 10 + tint[q.name], 0])));
+        }
+        gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false);
+        gl.drawArrays(gl.POINTS, 0, this.starCount); gl.depthMask(true); gl.disable(gl.BLEND);
+      }
 
       if (drops > 0) {
         u = common(this.drop);
