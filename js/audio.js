@@ -30,6 +30,8 @@
       this.wash = this.layer('bandpass', 700, 0.5, 1);
       this.hiss = this.layer('bandpass', 3600, 0.6, 1.13);
       this.gust = this.layer('bandpass', 420, 1.6, 0.81);
+      this.surf = this.layer('lowpass', 900, 0.4, 0.92);      // breakers
+      this.fizz = this.layer('bandpass', 5600, 0.45, 1.21);   // thin water and bursting foam
       c.resume();
     }
 
@@ -58,6 +60,11 @@
       set(this.wash.g.gain, (0.012 + 0.10 * Math.sqrt(size)) * breathe);
       set(this.wash.f.frequency, 500 + 500 * s.lift * 0.5 + 300 * size);
       set(this.hiss.g.gain, 0.004 + 0.09 * Math.min(1, s.foam) * breathe);
+      const sh = s.shore, sf = sh ? Math.min(1, s.surf / 16) : 0, sw = sh ? Math.min(1, s.swash / 9) : 0;
+      const quick = (a, v) => a.setTargetAtTime(v, now, 0.12);
+      quick(this.surf.g.gain, sh ? 0.02 + 0.55 * sf : 0); quick(this.surf.f.frequency, 380 + 1500 * sf);
+      quick(this.fizz.g.gain, sh ? 0.003 + 0.13 * sw + 0.05 * sf : 0); quick(this.fizz.f.frequency, 4200 + 2600 * sw);
+      if (sh) { set(this.rumble.g.gain, 0.05 + 0.12 * size); set(this.wash.g.gain, 0.015); }
       const gust = 0.6 + 0.25 * Math.sin(s.t * 0.7) + 0.15 * Math.sin(s.t * 1.9 + 1);
       set(this.gust.g.gain, 0.22 * Math.min(1, s.wind / 25) ** 2 * gust);
       set(this.gust.f.frequency, 260 + 14 * s.wind + 120 * gust);
@@ -111,6 +118,21 @@
         const at = t + 0.55 + Math.random() * (0.5 + 0.5 * size);
         this.bubble(d, at, 0.0007 + 0.0014 * Math.random(), 0.02 + 0.05 * Math.random());
       }
+    }
+
+    // A wave hitting rock: a deep thud, the crash, then water raining and gurgling back.
+    crash(power, dist, pan) {
+      if (!this.ctx) return;
+      const c = this.ctx, t = c.currentTime + 0.005, d = this.out(pan, Math.min(1, 16 / (dist + 6)) * (0.25 + 1.15 * power));
+      const o = c.createOscillator(), g = c.createGain();
+      o.frequency.setValueAtTime(105, t); o.frequency.exponentialRampToValueAtTime(34, t + 0.35);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.9 * power + 0.05, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+      o.connect(g).connect(d); o.start(t); o.stop(t + 0.6);
+      this.burst(d, t, 0.7 + 0.9 * power, 1300, 380, 0.4, 0.95, 0.03);
+      this.burst(d, t + 0.04, 1.1 + power, 4200, 1900, 0.45, 0.30, 0.10);
+      this.burst(d, t + 0.45, 1.3 + power, 6800, 4300, 0.6, 0.10, 0.35);
+      for (let i = 0; i < 6 + 14 * power; i++) this.bubble(d, t + 0.4 + Math.random() * 1.5, 0.0012 + 0.0065 * Math.random() ** 2, 0.02 + 0.06 * Math.random());
     }
 
     // A crest breaking somewhere near the viewer.

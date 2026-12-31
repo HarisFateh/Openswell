@@ -31,9 +31,13 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--foam); outl
   width: 300px; max-height: calc(100% - 130px); overflow-y: auto; padding: 16px;
   background: var(--glass); border-radius: 14px; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
 }
-#presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding-bottom: 14px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
-#presets button { padding: 0 10px; background: rgb(255 255 255 / .13); }
-#presets button:hover { background: rgb(255 255 255 / .24); }
+.row { display: grid; gap: 6px; margin-bottom: 6px; }
+.three { grid-template-columns: repeat(3, 1fr); }
+.two { grid-template-columns: 1fr 1fr; }
+#time, #presets { padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+#panel button { padding: 0 6px; background: rgb(255 255 255 / .13); }
+#panel button:hover { background: rgb(255 255 255 / .24); }
+#panel button[aria-pressed="true"] { background: #fff; color: #0d2a3a; }
 label { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
 output { font-variant-numeric: tabular-nums; color: var(--foam); }
 input[type=range] { width: 100%; height: 24px; margin: 0; accent-color: var(--foam); cursor: pointer; }

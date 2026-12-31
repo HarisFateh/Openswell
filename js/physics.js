@@ -342,8 +342,12 @@
       this.Tp = windHs >= p.swell ? TAU / jonswapPeak(p) : p.swellPeriod;
       this.wavelength = TAU / waveNumber(TAU / this.Tp, p);
     }
-    step(dt) {
-      for (const c of this.cascades) c.step(dt);
+    step(dt, few) {
+      // Beside the shore the longest band is only seen far out, so every second frame will do.
+      this.odd = !this.odd; this.held = (this.held || 0) + dt;
+      this.cascades.forEach((c, i) => {
+        if (i > 0) c.step(dt); else if (!few || this.odd) { c.step(this.held); this.held = 0; }
+      });
       if (this.splash.active) this.splash.step(dt);
     }
     height(x, z) {

@@ -4,7 +4,7 @@
 
   const SKY = `
 uniform vec3 uSun, uSunCol, uZen, uHor, uGlow;
-uniform float uTime;
+uniform float uTime,uNight;
 vec3 sky(vec3 d){
   float y=max(d.y,0.);
   float s=max(dot(d,uSun),0.);
@@ -21,6 +21,44 @@ vec3 tone(vec3 c){
   return pow(clamp(c,0.,1.),vec3(1./2.2))+(hash(gl_FragCoord.xy)-.5)/200.;
 }`;
 
+  // Ground, foam and light on land, shared by the land and water shaders.
+  const LAND = `
+uniform sampler2D uB,uQ0,uQ1; uniform float uShore;
+vec4 bed(vec2 x){vec4 b=texture(uB,vec2(x.x/96.+.5,(x.y+64.)/128.));b.x-=smoothstep(-60.,-420.,x.y)*40.;return b;}
+vec2 quv(vec2 x){return vec2(x.x/96.+.5,(x.y+60.)/64.);}
+vec3 landLight(vec3 n){return uSunCol*max(dot(n,uSun),0.)*.42+mix(uHor*.45,uZen*.9+uHor*.45,n.y*.5+.5);}
+float cells(vec2 p){ // distance to the borders between bubbles
+  vec2 i=floor(p),f=fract(p);float a=9.,b=9.;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){vec2 g=vec2(x,y);vec2 o=vec2(hash(i+g),hash(i+g+17.3));
+    float d=length(g+o-f);if(d<a){b=a;a=d;}else b=min(b,d);}
+  return b-a;
+}
+vec3 landColor(vec2 x,vec4 b,float far){
+  float n1=fbm(x*.7),n2=fbm(x*3.1+7.);
+  vec3 sand=mix(vec3(.60,.43,.25),vec3(.78,.60,.38),n1)*(.88+.24*n2);
+  sand*=.84+.32*mix(.5,noise(x*38.),smoothstep(22.,3.,far));
+  sand*=.93+.14*smoothstep(.3,.7,noise(vec2(x.x*.9+n1*4.,x.y*5.)));
+  sand=mix(sand,vec3(.24,.27,.12)*(.6+.8*n2),smoothstep(3.6,4.6,b.x+1.6*(n1-.5))*smoothstep(.42,.6,n2));
+  vec3 rock=mix(vec3(.12,.11,.10),vec3(.33,.29,.25),n1*.35+n2*.65);
+  if(b.w>.1){ vec2 q=x+vec2(n2,n1)*.9; rock*=mix(.35,1.,smoothstep(0.,.07,cells(q*.62)))*mix(.7,1.,smoothstep(0.,.1,cells(q*2.1+5.)))*(.82+.36*mix(.5,noise(x*24.),smoothstep(22.,3.,far))); }
+  rock*=.8+.4*smoothstep(.35,.65,noise(vec2(b.x*5.+n1*3.,x.x*.4)));
+  rock=mix(rock,vec3(.09,.12,.05),smoothstep(.9,.1,b.x+n1-.5)*smoothstep(-1.2,0.,b.x)*.65);
+  return mix(sand,rock,smoothstep(.25,.75,b.w+(n2-.5)*.3));
+}
+vec3 bump(vec2 x,vec3 n,float k,float f){
+  float a=fbm(x*f),e=.12/f*3.;
+  return normalize(n+k*vec3(a-fbm(x*f+vec2(e*f,0.)),0.,a-fbm(x*f+vec2(0.,e*f))));
+}
+float lace(vec2 x,float f,float dist){ // thick foam that thins out into a net
+  if(f<.01)return 0.;
+  vec2 w=vec2(fbm(x*1.3),fbm(x*1.3+9.))*.9;
+  vec2 w2=w+vec2(noise(x*4.1),noise(x*4.1+5.))*.35;
+  float c=min(cells(x*1.7+w2*1.6),cells(x*4.3+w2*2.4)+.05);
+  c=mix(c,.22,smoothstep(25.,90.,dist));
+  float t=f*f*.75+f*.18;
+  return smoothstep(t+.10,t-.06,c)*smoothstep(0.,.14,f);
+}`;
+
   const SKY_VS = `#version 300 es
 in vec2 aPos; out vec2 vP;
 void main(){vP=aPos*2.-1.;gl_Position=vec4(vP,.99999,1.);}`;
@@ -33,11 +71,24 @@ void main(){
   vec3 d=normalize(uF+uR*vP.x*uTan.x+uU*vP.y*uTan.y);
   vec3 c=sky(d);
   float s=dot(d,uSun);
-  c+=uSunCol*6.*smoothstep(.99990,.99996,s);
+  if(uNight>.5){
+    vec3 e=normalize(cross(uSun,vec3(0.,1.,0.))),t=cross(e,uSun);
+    vec2 m=vec2(dot(d,e),dot(d,t))/.022; float r=length(m);
+    if(s>0.&&r<1.1){ float n=fbm(m*1.7+4.); c=mix(c,vec3(1.05,1.02,.94)*mix(.55,1.,smoothstep(.35,.6,n))*(1.-.25*r*r),smoothstep(1.,.93,r)); }
+    else {
+      vec2 q=vec2(atan(d.x,-d.z)*60.*max(.25,sqrt(1.-d.y*d.y)),asin(clamp(d.y,-1.,1.))*60.);
+      for(int k=0;k<2;k++){ vec2 p=q*(k==0?1.:2.3)+float(k)*31.,i=floor(p); float h=hash(i);
+        vec2 o=vec2(hash(i+3.1),hash(i+7.7))*.7+.15; float a=length(fract(p)-o);
+        float w=.75+.25*sin(uTime*(1.5+3.*h)+h*90.);
+        c+=mix(vec3(.75,.85,1.1),vec3(1.1,.95,.8),hash(i+5.))*step(k==0?.80:.72,h)*smoothstep(k==0?.085:.12,.0,a)*w*(k==0?1.1:.5)*smoothstep(.02,.35,d.y)*(1.-.8*pow(max(s,0.),40.)); }
+      float band=exp(-pow(dot(d,normalize(vec3(.6,.45,.66)))*3.2,2.)); // the Milky Way
+      c+=vec3(.030,.032,.045)*band*fbm(q*.09+3.)*1.8*smoothstep(.03,.4,d.y);
+    }
+  } else c+=uSunCol*6.*smoothstep(.99990,.99996,s);
   if(d.y>.005){
     vec2 q=d.xz/(d.y+.12);
     float m=smoothstep(.5,.85,fbm(q*vec2(.55,1.1)+uTime*.004));
-    m*=smoothstep(.01,.22,d.y)*.55;
+    m*=smoothstep(.01,.22,d.y)*(uNight>.5?.3:.55);
     vec3 lit=mix(uHor,uSunCol*.55+uHor*.5,.45+.4*pow(max(s,0.),4.));
     c=mix(c,lit,m);
   }
@@ -50,6 +101,7 @@ in vec2 aPos;
 uniform mat4 uVP; uniform vec3 uCam; uniform float uYaw,uSpan,uRows;
 uniform sampler2D uD0,uD1,uS; uniform vec3 uL;
 uniform float uPatch,uSplash; uniform vec2 uShift;
+uniform float uShore; uniform vec4 uTr[6]; uniform sampler2D uB,uQ0;
 out vec2 vX; out vec3 vW; out float vH;
 void main(){
   float a=uYaw+(aPos.x-.5)*uSpan;
@@ -58,10 +110,16 @@ void main(){
   float cell=r*.024;
   vec4 d0=textureLod(uD0,x/uL.x+.5/128.,log2(max(1.,cell*128./uL.x)));
   vec4 d1=textureLod(uD1,x/uL.y+.5/128.,log2(max(1.,cell*128./uL.y)));
-  vec3 p=vec3(x.x,0.,x.y)+d0.xyz*smoothstep(9000.,1500.,r)+d1.xyz*smoothstep(500.,80.,r);
+  float swe=uShore*smoothstep(-57.,-46.,x.y),near=uShore*smoothstep(-300.,-60.,x.y);
+  vec3 p=vec3(x.x,0.,x.y)+(d0.xyz*smoothstep(9000.,1500.,r)*(1.-near)+d1.xyz*smoothstep(500.,80.,r)*(1.-.6*near))*(1.-swe);
   if(uSplash>.5){
     float w=smoothstep(uPatch*.48,uPatch*.4,length(x));
     p.y+=w*textureLod(uS,x/uPatch+.5+.5/256.,0.).x;
+  }
+  if(near>0.){
+    float t=0.; for(int i=0;i<6;i++)t+=uTr[i].w*cos(dot(uTr[i].xy,x)+uTr[i].z);
+    p.y+=t*near*(1.-swe)+swe*textureLod(uQ0,vec2(x.x/96.+.5,(x.y+60.)/64.),0.).x;
+    if(x.y>3.6)p.y=-9.;
   }
   vX=x;vW=p;vH=p.y;
   gl_Position=uVP*vec4(p,1.);
@@ -71,8 +129,9 @@ void main(){
 precision highp float;
 in vec2 vX; in vec3 vW; in float vH; out vec4 o;
 uniform vec3 uCam,uL,uVar,uDeep,uScat; uniform float uHs,uPatch,uSplash;
-uniform sampler2D uD0,uD1,uD2,uN0,uN1,uN2,uS;
+uniform sampler2D uD0,uD1,uN0,uN1,uN2,uS; uniform vec4 uTr[6];
 ${SKY}
+${LAND}
 float keep(float L){ // share of a band's slope that still survives at this pixel size
   vec2 f=fwidth(vX)*128./L; return 1./(1.+.12*dot(f,f));
 }
@@ -80,8 +139,20 @@ void main(){
   vec3 V=uCam-vW; float dist=length(V); V/=dist;
   vec2 u0=vX/uL.x+.5/128.,u1=vX/uL.y+.5/128.,u2=vX/uL.z+.5/128.;
   vec3 kp=vec3(keep(uL.x),keep(uL.y),keep(uL.z));
-  vec2 s=texture(uN0,u0).xy+texture(uN1,u1).xy+texture(uN2,u2).xy*smoothstep(260.,20.,dist);
-  float foam=texture(uD0,u0).a+texture(uD1,u1).a;
+  float swe=uShore*smoothstep(-57.,-46.,vX.y),near=uShore*smoothstep(-300.,-60.,vX.y),depth=50.,edge=1.;
+  vec4 q0=vec4(0.),q1=vec4(0.),bd=vec4(0.);
+  if(swe>0.){
+    q0=texture(uQ0,quv(vX));q1=texture(uQ1,quv(vX));bd=bed(vX);
+    depth=mix(50.,vW.y-bd.x,swe); if(depth<.0)discard;
+    edge=smoothstep(.0,.07,depth);
+  }
+  float thin=mix(1.,smoothstep(0.,1.2,depth),swe);
+  vec2 s=texture(uN0,u0).xy*(1.-near)*(1.-swe)+texture(uN1,u1).xy*(1.-.6*near)*(1.-.5*swe)*thin+texture(uN2,u2).xy*smoothstep(260.,20.,dist)*(.25+.75*thin);
+  float foam=(texture(uD0,u0).a*(1.-near)+texture(uD1,u1).a*(1.-.6*near))*(1.-swe);
+  if(near>0.){
+    vec2 g=vec2(0.); for(int i=0;i<6;i++)g-=uTr[i].xy*uTr[i].w*sin(dot(uTr[i].xy,vX)+uTr[i].z);
+    s+=g*near*(1.-swe)+q1.xy*swe*smoothstep(.0,.2,depth);
+  }
   float sf=0.;
   if(uSplash>.5){
     float w=smoothstep(uPatch*.48,uPatch*.4,length(vX));
@@ -104,23 +175,73 @@ void main(){
   vec3 body=uDeep*(uHor*.55+uZen*.6+uSunCol*.25*max(uSun.y,0.));
   body+=uScat*(uSunCol*.10+uHor*.08)*crest*(.45+1.1*toSun)*(1.-N.y*.35);
   body+=uScat*uHor*.16*(1.-nv)*crest;
+  if(near>0.){ // clear shallow water: the bottom shows, tinted by the path of light through it
+    vec2 rx=vX-N.xz*min(depth,1.5)*.6; vec4 rb=bed(rx); float dp=max(vW.y-rb.x,0.);
+    vec3 gn=normalize(vec3(-rb.y,1.,-rb.z)),alb=landColor(rx,rb,dist);
+    float caust=pow(1.-abs(2.*noise(rx*1.6+s*2.+uTime*.35)-1.),4.)*smoothstep(0.,.5,depth)*exp(-depth*.5);
+    vec3 g=alb*landLight(gn)*(mix(1.,.62,smoothstep(0.,.04,depth))+caust*.5);
+    vec3 T=exp(-dp*(1.+.6/max(nv,.25))*vec3(.52,.16,.14));
+    vec3 tint=vec3(.05,.23,.25)*(uHor*.7+uZen*.4+uSunCol*.10);
+    tint+=uScat*(uSunCol*.10+uHor*.10)*clamp(vH*.9,0.,1.2)*(.4+toSun);
+    tint=mix(tint,body,smoothstep(3.,30.,dp));
+    body=mix(body,g*T+tint*(1.-T),smoothstep(0.,.3,near)); F*=edge*.9+.1*edge;
+  }
   vec3 c=mix(body,refl,F);
 
   vec3 H=normalize(V+uSun); float ch=max(dot(H,N),.05), t2=(1.-ch*ch)/(ch*ch);
   float D=exp(-t2/sig2)/(3.1416*sig2*ch*ch*ch*ch);
   float FH=.02+.98*pow(1.-max(dot(H,V),0.),5.);
-  c+=uSunCol*min(D*FH/(4.*max(nv,.12)),14.)*smoothstep(-.02,.06,uSun.y);
+  c+=uSunCol*min(D*FH/(4.*max(nv,.12)),mix(14.,5.,uNight))*smoothstep(-.02,.06,uSun.y)*edge;
 
   float tex=fbm(vX*2.3)*.6+fbm(vX*9.+3.)*.4;
   tex=mix(.5,tex,1./(1.+dist*.012));
   float cov=smoothstep(1.-clamp(foam*.7,0.,.72),1.25-clamp(foam*.7,0.,.72),tex+.28);
   cov*=smoothstep(0.,.12,foam);
   cov=max(cov*.9,smoothstep(1.-sf*.85,1.3-sf*.85,tex+.34)*.95*smoothstep(0.,.1,sf));
+  if(swe>0.)cov=max(cov*(1.-swe),lace(vX-q0.yz*.12,q0.w,dist)*swe*smoothstep(0.,.03,depth));
   vec3 fc=(uHor*.5+uZen*.35+uSunCol*.5*max(dot(N,uSun),0.)+.02)*.95;
   c=mix(c,fc,cov);
 
   vec3 hz=sky(normalize(vec3(-V.x,.004,-V.z)));
   c=mix(c,hz,1.-exp(-pow(dist/3400.,1.5)));
+  o=vec4(tone(c),1.);
+}`;
+
+  const LAND_VS = `#version 300 es
+precision highp float;
+in vec2 aPos;
+uniform mat4 uVP; uniform vec3 uCam; uniform float uYaw,uSpan; uniform sampler2D uB;
+out vec2 vX; out float vY;
+void main(){
+  float a=uYaw+(aPos.x-.5)*uSpan,r=.3*pow(30000.,aPos.y);
+  vec2 x=uCam.xz+vec2(sin(a),-cos(a))*r;
+  vY=textureLod(uB,vec2(x.x/96.+.5,(x.y+64.)/128.),0.).x-smoothstep(-60.,-420.,x.y)*40.;
+  vX=x; gl_Position=uVP*vec4(x.x,vY,x.y,1.);
+}`;
+  const LAND_FS = `#version 300 es
+precision highp float;
+in vec2 vX; in float vY; out vec4 o;
+uniform vec3 uCam;
+${SKY}
+${LAND}
+void main(){
+  if(vX.y<-420.)discard;
+  vec3 V=uCam-vec3(vX.x,vY,vX.y); float dist=length(V); V/=dist;
+  vec4 b=bed(vX); float fine=smoothstep(60.,8.,dist);
+  vec3 n=normalize(vec3(-b.y,1.,-b.z));
+  n=bump(vX,n,mix(.35,1.5,b.w)*(.3+.7*fine),mix(3.,2.2,b.w));
+  if(b.w>.1)n=bump(vX+5.,n,1.1*b.w*fine,7.);
+  float wet=texture(uQ1,quv(vX)).z*smoothstep(3.6,.5,vX.y);
+  wet=max(wet,b.w*smoothstep(1.9,.7,vY+noise(vX*1.3)*.9)); wet=clamp(wet,0.,1.);
+  vec3 alb=landColor(vX,b,dist)*mix(1.,.45,wet);
+  float ao=mix(1.,.55+.45*smoothstep(-.6,.8,n.y),b.w);
+  vec3 c=alb*landLight(n)*ao;
+  vec3 wn=normalize(mix(n,vec3(-b.y,1.,-b.z),.75*(1.-b.w)*wet)); // a film of water smooths the sand
+  float nv=max(dot(wn,V),.05),F=(.02+.98*pow(1.-nv,5.))*smoothstep(.25,.9,wet)*mix(.9,.45,b.w);
+  vec3 R=reflect(-V,wn);R.y=abs(R.y);c=mix(c,sky(R),F);
+  float sp=pow(max(dot(wn,normalize(V+uSun)),0.),mix(260.,60.,b.w));
+  c+=uSunCol*sp*wet*mix(.9,.45,b.w)*smoothstep(-.02,.06,uSun.y);
+  c=mix(c,sky(normalize(vec3(-V.x,.004,-V.z))),1.-exp(-pow(dist/1500.,1.3)));
   o=vec4(tone(c),1.);
 }`;
 
@@ -134,7 +255,7 @@ ${SKY}
 void main(){
   vec2 p=gl_PointCoord*2.-1.; float r=dot(p,p); if(r>1.)discard;
   vec3 c; float a;
-  if(vM>.5){ a=vA*(1.-r)*(1.-r); c=uHor*.8+uSunCol*.3; }
+  if(vM>.5){ a=vA*(1.-r)*(1.-r)*(.55+.9*noise(gl_PointCoord*5.+vA*40.)); c=uHor*1.0+uSunCol*.36; }
   else {
     float z=sqrt(1.-r); vec3 n=vec3(p.x,-p.y,z);
     c=mix(uHor*.6+uZen*.5,uHor*1.1+uSunCol*.25,smoothstep(-.6,.9,n.y));
@@ -174,6 +295,8 @@ void main(){
     return [1, 2, 3, 4].map(j => mix(a[j], b[j], t));
   }
 
+  const NIGHT = [[.006, .011, .030], [.020, .034, .066], [.52, .60, .74], [.055, .065, .095]];
+
   class Renderer {
     constructor(canvas, maxDrops) {
       const gl = this.gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
@@ -182,6 +305,7 @@ void main(){
       this.mips = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
       this.sky = program(gl, SKY_VS, SKY_FS);
       this.sea = program(gl, SEA_VS, SEA_FS);
+      this.land = program(gl, LAND_VS, LAND_FS);
       this.drop = program(gl, DROP_VS, DROP_FS);
 
       const C = 300, R = 420, v = new Float32Array((C + 1) * (R + 1) * 2), ix = new Uint32Array(C * R * 6);
@@ -192,14 +316,18 @@ void main(){
       }
       this.count = ix.length;
       this.seaVAO = this.vao(this.sea, v, [['aPos', 2, 0, 0]], ix);
+      this.landVAO = this.vao(this.land, v, [['aPos', 2, 0, 0]], ix);
       this.skyVAO = this.vao(this.sky, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), [['aPos', 2, 0, 0]]);
       this.dropData = new Float32Array(maxDrops * 6);
       this.dropVAO = this.vao(this.drop, this.dropData, [['aP', 4, 24, 0], ['aQ', 2, 24, 16]]);
       this.dropBuf = this.lastBuf;
 
       this.tex = {};
-      for (const k of ['uD0', 'uD1', 'uD2', 'uN0', 'uN1', 'uN2']) this.tex[k] = this.texture(128, gl.REPEAT, this.mips);
+      for (const k of ['uD0', 'uD1', 'uN0', 'uN1', 'uN2']) this.tex[k] = this.texture(128, gl.REPEAT, this.mips);
       this.tex.uS = this.texture(256, gl.CLAMP_TO_EDGE, false);
+      this.tex.uB = this.texture(512, gl.REPEAT, this.mips, 768, gl.CLAMP_TO_EDGE);
+      this.tex.uQ0 = this.texture(192, gl.REPEAT, false, 128, gl.CLAMP_TO_EDGE);
+      this.tex.uQ1 = this.texture(192, gl.REPEAT, false, 128, gl.CLAMP_TO_EDGE);
     }
     vao(prog, data, attrs, index) {
       const gl = this.gl, vao = gl.createVertexArray(); gl.bindVertexArray(vao);
@@ -212,19 +340,19 @@ void main(){
       if (index) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW); }
       gl.bindVertexArray(null); return vao;
     }
-    texture(n, wrap, mips) {
+    texture(n, wrap, mips, m = n, wrapT = wrap) {
       const gl = this.gl, t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
-      gl.texStorage2D(gl.TEXTURE_2D, mips ? Math.log2(n) + 1 : 1, gl.RGBA16F, n, n);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+      gl.texStorage2D(gl.TEXTURE_2D, mips ? Math.floor(Math.log2(Math.max(n, m))) + 1 : 1, gl.RGBA16F, n, m);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrapT);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
       const an = mips && gl.getExtension('EXT_texture_filter_anisotropic');
       if (an) gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, 8);
-      return { t, n, mips };
+      return { t, n, m, mips };
     }
     upload(name, data) {
       const gl = this.gl, x = this.tex[name]; gl.bindTexture(gl.TEXTURE_2D, x.t);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, x.n, x.n, gl.RGBA, gl.FLOAT, data);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, x.n, x.m, gl.RGBA, gl.FLOAT, data);
       if (x.mips) gl.generateMipmap(gl.TEXTURE_2D);
     }
     resize() {
@@ -247,19 +375,34 @@ void main(){
       return { F, R, U, tx, ty, vp };
     }
 
-    draw(sea, cam, p, time, drops) {
+    draw(sea, cam, p, time, drops, shore) {
       const gl = this.gl, m = this.camera(cam);
       sea.cascades.forEach((c, i) => { if (i < 2) this.upload('uD' + i, c.disp); this.upload('uN' + i, c.slope); });
       const sp = sea.splash.active; if (sp) this.upload('uS', sea.splash.tex);
 
-      const el = p.sun * Math.PI / 180, az = 0.22, L = lightAt(p.sun);
+      if (shore) {
+        if (shore.bedDirty) { this.upload('uB', shore.bed); shore.bedDirty = false; }
+        this.upload('uQ0', shore.t0); this.upload('uQ1', shore.t1);
+      }
+      // At night the same slider moves the moon, which never quite sets.
+      const deg = p.night ? Math.max(4, p.sun) : p.sun, el = deg * Math.PI / 180, az = 0.22, L = p.night ? NIGHT : lightAt(p.sun);
       const sun = [Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)];
       const common = g => {
         gl.useProgram(g.p); const u = g.u;
         gl.uniform3fv(u.uSun, sun); gl.uniform3fv(u.uZen, L[0]); gl.uniform3fv(u.uHor, L[1]);
-        gl.uniform3fv(u.uSunCol, L[2]); gl.uniform3fv(u.uGlow, L[3]); gl.uniform1f(u.uTime, time);
+        gl.uniform3fv(u.uSunCol, L[2]); gl.uniform3fv(u.uGlow, L[3]); gl.uniform1f(u.uTime, time); gl.uniform1f(u.uNight, p.night ? 1 : 0);
+        gl.uniform1f(u.uShore, shore ? 1 : 0);
         return u;
       };
+      const bind = u => {
+        let unit = 0;
+        for (const k in this.tex) if (u[k]) {
+          gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, this.tex[k].t); gl.uniform1i(u[k], unit++);
+        }
+        gl.activeTexture(gl.TEXTURE0);
+      };
+      const tr = new Float32Array(24);
+      if (shore) shore.train.forEach((t, i) => tr.set([t.kx, t.kz, t.ph, t.a], i * 4));
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       gl.clear(gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND);
 
@@ -267,21 +410,25 @@ void main(){
       gl.uniformMatrix4fv(u.uVP, false, m.vp); gl.uniform3fv(u.uCam, cam.pos);
       gl.uniform1f(u.uYaw, cam.yaw);
       // Keep the fine part of the mesh under the camera even when big waves carry it sideways.
-      gl.uniform2f(u.uShift, sea.cascades[0].disp[0], sea.cascades[0].disp[2]);
+      gl.uniform2f(u.uShift, shore ? 0 : sea.cascades[0].disp[0], shore ? 0 : sea.cascades[0].disp[2]);
       const half = Math.atan(m.tx / Math.max(0.35, Math.cos(cam.pitch) - m.ty * Math.abs(Math.sin(cam.pitch))));
-      gl.uniform1f(u.uSpan, Math.min(6.283, half * 2 + 0.8));
+      const span = Math.min(6.283, half * 2 + 0.8);
+      gl.uniform1f(u.uSpan, span);
       gl.uniform3f(u.uL, ...sea.cascades.map(c => c.size));
       gl.uniform3f(u.uVar, ...sea.cascades.map(c => c.slopeVar));
       gl.uniform1f(u.uHs, sea.Hs); gl.uniform1f(u.uPatch, sea.splash.size); gl.uniform1f(u.uSplash, sp ? 1 : 0);
       const sh = Math.exp(-p.depth / 14); // shallow water looks paler and greener
       gl.uniform3fv(u.uDeep, mix([.012, .055, .085], [.05, .30, .32], sh));
       gl.uniform3fv(u.uScat, mix([.10, .42, .42], [.20, .70, .62], sh));
-      let unit = 0;
-      for (const k in this.tex) if (u[k]) {
-        gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, this.tex[k].t); gl.uniform1i(u[k], unit++);
-      }
-      gl.activeTexture(gl.TEXTURE0);
+      gl.uniform4fv(u['uTr[0]'], tr); bind(u);
       gl.bindVertexArray(this.seaVAO); gl.drawElements(gl.TRIANGLES, this.count, gl.UNSIGNED_INT, 0);
+
+      if (shore) {
+        u = common(this.land);
+        gl.uniformMatrix4fv(u.uVP, false, m.vp); gl.uniform3fv(u.uCam, cam.pos);
+        gl.uniform1f(u.uYaw, cam.yaw); gl.uniform1f(u.uSpan, span); bind(u);
+        gl.bindVertexArray(this.landVAO); gl.drawElements(gl.TRIANGLES, this.count, gl.UNSIGNED_INT, 0);
+      }
 
       u = common(this.sky);
       gl.uniform3fv(u.uR, m.R); gl.uniform3fv(u.uU, m.U); gl.uniform3fv(u.uF, m.F); gl.uniform2f(u.uTan, m.tx, m.ty);

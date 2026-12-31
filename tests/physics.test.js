@@ -51,3 +51,26 @@ ok('shallow-water speed, d = 2 m', omega(0.01, { ...p, depth: 2 }) / 0.01, Math.
   assert(Math.abs(net / moved) < 0.01);
 }
 console.log('All checks passed.');
+
+// ------------------------------------------------------------------- shore
+{
+  const { Shore } = require('../js/shore.js');
+  const calm = new Shore(); calm.setPlace('rocks'); calm.build(p, 0, 8, waveNumber); calm.train.forEach(t => { t.a = 0; });
+  for (let i = 0; i < 300; i++) calm.step(1 / 60);
+  assert(calm.umax < 1e-3, `still water moved at ${calm.umax} m/s`);
+  console.log(`ok   still water stays still round rocks: ${calm.umax.toExponential(1)} m/s`);
+
+  // Dam break on a flat wet bed: the bore has to match Stoker's exact solution.
+  const s = new Shore(); s.setPlace('beach'); s.build(p, 1, 8, waveNumber); s.closed = true;
+  const { NX, NZ, DX } = s, hl = 2, hr = 0.5, g = p.gravity; s.b.fill(0);
+  for (let i = 0; i < NX * NZ; i++) s.h[i] = Math.floor(i / NX) < 40 ? hl : hr;
+  const mass = s.h.reduce((a, v) => a + v, 0);
+  for (let i = 0; i < 240; i++) s.substep(1 / 80);
+  let hm = 1; for (let lo = hr, hi = hl, i = 0; i < 60; i++) { hm = (lo + hi) / 2; const f = 2 * (Math.sqrt(g * hl) - Math.sqrt(g * hm)) - (hm - hr) * Math.sqrt(g / 2 * (1 / hm + 1 / hr)); f > 0 ? lo = hm : hi = hm; }
+  const speed = Math.sqrt(g * hm / hr * (hm + hr) / 2);
+  let front = 0; for (let j = 0; j < NZ; j++) if (s.h[j * NX + 9] > (hm + hr) / 2) front = j;
+  ok('dam break: water level behind the bore', s.h[50 * NX + 9], hm, 0.02);
+  ok('dam break: bore speed', (front + 1 - 40) * DX / 3, speed, 0.05);
+  ok('water volume is conserved', s.h.reduce((a, v) => a + v, 0), mass, 1e-4);
+  console.log('All shore checks passed.');
+}
