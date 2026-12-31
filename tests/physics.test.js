@@ -89,3 +89,22 @@ console.log('All checks passed.');
   const rise = A.nextRise(ms, ...at, true) - Date.UTC(2027, 0, 1, 0, 48, 20);
   console.log(`ok   moonrise: ${Math.round(rise / 1000)} s from the reference`); assert(Math.abs(rise) < 120e3);
 }
+
+// ------------------------------------------------------ full Navier-Stokes
+{
+  const { Tank } = require('../js/navier.js');
+  // Sloshing in a closed tank against the exact small-wave period.
+  const L = 4, a = 0.08, t = new Tank({ nx: 40, ny: 30, dx: 0.1, depth: 1, bed: () => 0, top: x => 1 + a * Math.cos(Math.PI * x / L) });
+  const mode = () => { let c = 0; for (let i = 0; i < t.n; i++) c += t.py[i] * Math.cos(Math.PI * t.px[i] / L); return c; };
+  const mean = () => t.py.reduce((s, v) => s + v, 0) / t.n;
+  let was = mode(); const zero = [], y0 = mean();
+  for (let i = 1; i <= 900; i++) { t.step(0.01); const m = mode(); if (was * m < 0) zero.push(i * 0.01 - 0.01 * Math.abs(m) / (Math.abs(m) + Math.abs(was))); was = m; }
+  ok('Navier-Stokes: sloshing period', 2 * (zero[zero.length - 1] - zero[0]) / (zero.length - 1), 2 * Math.PI / omega(Math.PI / L, { gravity: 9.81, depth: 1 }), 0.03);
+  ok('Navier-Stokes: water level kept', mean(), y0, 0.03);
+  // Taylor-Green vortex in a full box: an exact solution of the equations, fading as exp(-2 nu k^2 t).
+  const b = new Tank({ nx: 40, ny: 40, dx: 0.05, depth: 2, bed: () => 0, top: () => 2 }), k = Math.PI / 2; b.g = 0; b.nu = 0.05;
+  for (let i = 0; i < b.n; i++) { b.pu[i] = Math.sin(k * b.px[i]) * Math.cos(k * b.py[i]); b.pv[i] = -Math.cos(k * b.px[i]) * Math.sin(k * b.py[i]); }
+  const speed = () => { let s = 0; for (let i = 0; i < b.n; i++) s += b.pu[i] * Math.sin(k * b.px[i]) * Math.cos(k * b.py[i]) - b.pv[i] * Math.cos(k * b.px[i]) * Math.sin(k * b.py[i]); return s / b.n; };
+  const s0 = speed(); for (let i = 0; i < 200; i++) b.step(0.01);
+  ok('Navier-Stokes: Taylor-Green vortex decay after 2 s', speed() / s0, Math.exp(-2 * b.nu * k * k * 2), 0.05);
+}

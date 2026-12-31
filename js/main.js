@@ -29,7 +29,7 @@
   const KEY = 'openswell';
   let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { /* storage blocked */ }
   const P = { ...DEFAULTS };
-  const PLACES = { sea: 'Open sea', beach: 'Beach', rocks: 'Rocky shore' };
+  const PLACES = { sea: 'Open sea', beach: 'Beach', rocks: 'Rocky shore', tank: 'Wave tank' };
   const CITIES = [ // name, latitude, longitude, time zone
     ['Athens', 37.98, 23.73, 'Europe/Athens'], ['Cape Town', -33.92, 18.42, 'Africa/Johannesburg'], ['Delhi', 28.61, 77.21, 'Asia/Kolkata'],
     ['Dubai', 25.2, 55.27, 'Asia/Dubai'], ['Helsinki', 60.17, 24.94, 'Europe/Helsinki'], ['Honolulu', 21.31, -157.86, 'Pacific/Honolulu'],
@@ -56,7 +56,9 @@
   audio.volume = volume;
   const still = matchMedia('(prefers-reduced-motion: reduce)');
 
-  const shore = () => P.place === 'sea' ? null : coast;
+  let basin = null; // the wave tank is only built when somebody opens it
+  const inTank = () => P.place === 'tank';
+  const shore = () => P.place === 'beach' || P.place === 'rocks' ? coast : null;
   let paused = false, armed = 0; // the shore needs a moment of waves before it looks alive
 
   // -------------------------------------------------------------------- UI
@@ -187,6 +189,7 @@
   function view() {
     const s = shore(); cam.pitch = !s ? -0.13 : P.place === 'beach' ? -0.17 : -0.24; cam.yaw = s ? (P.place === 'beach' ? 0.5 : 0.12) : 0; cam.fov = 0.85;
     if (P.night) cam.pitch += 0.2; // more sky
+    if (inTank()) { cam.pitch = 0.12; if (!basin) { basin = new NavierTank(); basin.view = { x: 14.5, y: 2.6, w: 6, h: 3.6 }; } }
     if (s) { s.setPlace(P.place); armed = 9; }
   }
   // Height of whatever is on top at a point: open sea, shore water or land.
@@ -331,8 +334,14 @@
   // --------------------------------------------------------------- pointer
   let grab = null;
   const sizeOf = ms => 0.7 + 1.3 * Math.min(1, ms / 900);
+  function slap(x, y, size) { // the tank's version of a splash
+    if (x < basin.xp || x > 24) return;
+    const top = basin.surface(x); if (top - basin.bed(x) < 0.05 || y < basin.bed(x) - 0.4) return;
+    basin.push(x, Math.min(y, top) - 0.1, 0.35 + 0.3 * size, 2.2 + 2 * size);
+    audio.splash(size * 0.8, 9, (x - basin.view.x) / basin.view.w * 0.8); $('hint').classList.add('gone');
+  }
   canvas.addEventListener('pointerdown', e => {
-    grab = { id: e.pointerId, x: e.clientX, y: e.clientY, yaw: cam.yaw, pitch: cam.pitch, t: performance.now(), moved: false };
+    grab = { id: e.pointerId, x: e.clientX, y: e.clientY, yaw: cam.yaw, pitch: cam.pitch, vx: basin ? basin.view.x : 0, t: performance.now(), moved: false };
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
   });
   canvas.addEventListener('pointermove', e => {
@@ -340,6 +349,7 @@
     const dx = e.clientX - grab.x, dy = e.clientY - grab.y;
     if (Math.hypot(dx, dy) > 8) grab.moved = true;
     if (!grab.moved) return;
+    if (inTank()) { basin.view.x = grab.vx - dx / canvas.clientWidth * 2 * basin.view.w; frameTank(); return; }
     const k = cam.fov / canvas.clientHeight;
     cam.yaw = grab.yaw - dx * k; cam.pitch = Math.max(-0.75, Math.min(1.45, grab.pitch + dy * k));
   });
@@ -348,6 +358,10 @@
     const g = grab; grab = null;
     audio.start(); soundLabel();
     if (g.moved || paused) return;
+    if (inTank()) {
+      const v = basin.view, r = canvas.getBoundingClientRect(), x = v.x + ((e.clientX - r.left) / r.width * 2 - 1) * v.w, y = v.y + (1 - (e.clientY - r.top) / r.height * 2) * v.h;
+      slap(x, y, sizeOf(performance.now() - g.t)); return;
+    }
     const q = pick(e.clientX, e.clientY);
     if (q && (!shore() || !shore().inside(...q) || shore().depth(...q) > 0.02) && !(shore() && q[1] > 3)) { splash(q[0], q[1], sizeOf(performance.now() - g.t)); $('hint').classList.add('gone'); }
   });
@@ -358,9 +372,11 @@
   canvas.addEventListener('keydown', e => {
     if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault(); audio.start(); soundLabel(); if (paused) return;
+      if (inTank()) { slap(basin.view.x + (Math.random() - 0.5) * basin.view.w, 2, 0.8 + Math.random() * 0.7); return; }
       const a = (shore() ? 0 : cam.yaw) + (Math.random() - 0.5) * 0.5, r = (shore() ? 24 : 12) + 8 * Math.random();
       splash(Math.sin(a) * r, -Math.cos(a) * r, 0.8 + Math.random() * 0.7); $('hint').classList.add('gone');
-    } else if (e.key === 'ArrowLeft') cam.yaw -= 0.08; else if (e.key === 'ArrowRight') cam.yaw += 0.08;
+    } else if (inTank() && /^Arrow(Left|Right)$/.test(e.key)) basin.view.x += e.key === 'ArrowLeft' ? -0.6 : 0.6;
+    else if (e.key === 'ArrowLeft') cam.yaw -= 0.08; else if (e.key === 'ArrowRight') cam.yaw += 0.08;
     else if (e.key === 'ArrowUp') cam.pitch = Math.min(1.45, cam.pitch + 0.04);
     else if (e.key === 'ArrowDown') cam.pitch = Math.max(-0.75, cam.pitch - 0.04);
     else return;
@@ -402,6 +418,10 @@
   // ------------------------------------------------------------------ loop
   let last = performance.now(), time = 0, slow = 0, level = 0, foam = 0;
   function build() {
+    if (inTank()) { // a scale model of the chosen swell: heights and times are cut down to fit 2 m of water
+      const T = Math.max(1.8, Math.min(4.2, P.swellPeriod / 3)), H = Math.max(0.12, Math.min(0.85, 0.3 + 0.18 * P.swell + 0.012 * P.wind));
+      basin.g = P.gravity; basin.nu = P.viscosity; basin.setWave(H, T, Physics.waveNumber(2 * Math.PI / T, { gravity: P.gravity, depth: 2 }));
+    }
     sea.build(P); rebuild = false;
     if (shore()) { coast.build(P, sea.Hs, sea.Tp, Physics.waveNumber); while (armed > 0) { coast.step(1 / 30); armed -= 1 / 30; } }
     stats();
@@ -409,11 +429,13 @@
   function stats() {
     if (sea.Hs === undefined) return;
     $('sky').textContent = P.night ? skyText : '';
-    $('stats').textContent = `${shore() ? 'Offshore wave' : 'Wave'} height ${sea.Hs.toFixed(1)} m, period ${sea.Tp.toFixed(1)} s, wavelength ${sea.wavelength.toFixed(0)} m`;
+    if (inTank()) $('stats').textContent = `Full Navier-Stokes, ${basin.n.toLocaleString('en')} particles, ${basin.wave.H.toFixed(1)} m waves every ${basin.wave.T.toFixed(1)} s`;
+    else $('stats').textContent = `${shore() ? 'Offshore wave' : 'Wave'} height ${sea.Hs.toFixed(1)} m, period ${sea.Tp.toFixed(1)} s, wavelength ${sea.wavelength.toFixed(0)} m`;
   }
   function advance(dt) {
     const s = shore();
-    time += dt; sea.step(dt, !!s); if (s) s.step(dt);
+    time += dt; if (inTank()) return runTank(dt);
+    sea.step(dt, !!s); if (s) s.step(dt);
     for (let i = later.length - 1; i >= 0; i--) if ((later[i][0] -= dt) <= 0) later.splice(i, 1)[0][1]();
     if (s) surf(dt); else breaking(dt);
     moveDrops(dt);
@@ -425,15 +447,30 @@
     foam += ((sea.cascades[0].breaking + sea.cascades[1].breaking) * 14 - foam) * 0.05;
     audio.ambience({ Hs: sea.Hs, wind: P.wind, foam, shore: !!s, surf: coast.surf, swash: coast.swash, lift: Math.max(-1, Math.min(1, level / Math.max(0.3, sea.Hs * 0.5))), t: time });
   }
+  let roar = 0, calm = 0;
+  function frameTank() { // fit the view: water a little below the middle, more width on narrow screens
+    const a = canvas.clientWidth / canvas.clientHeight, v = basin.view; v.h = Math.min(12 / a, Math.max(3.4, 3.7 / a)); v.w = v.h * a;
+    v.y = 2 + v.h * 0.12; v.x = Math.max(Math.min(12, v.w), Math.min(Math.max(12, 24 - v.w), v.x)); cam.yaw = (v.x - 14.5) * 0.03;
+  }
+  function runTank(dt) {
+    const b = basin; let hit = 0;
+    for (let i = b.t < 6 ? 3 : 1; i > 0; i--) { b.run(dt); hit += b.landed; } // hurry through the wait for the first waves
+    b.paint(); frameTank();
+    const d = gfx.dropData; let n = 0;
+    for (let i = 0; i < b.n && n < MAX; i++) if (b.air[i] > 0.02) { const o = n++ * 6; d[o] = b.px[i]; d[o + 1] = b.py[i]; d[o + 2] = 0; d[o + 3] = 0.05 + 0.05 * ((i * 0.618) % 1); d[o + 4] = 1; d[o + 5] = 0; }
+    b.drops = n; roar += (hit / dt / 14 - roar) * Math.min(1, dt * 6); calm -= dt;
+    if (hit > 9 && calm < 0) { calm = 0.5; audio.crash(Math.min(0.8, hit / 45), 9, 0.2); }
+    audio.ambience({ Hs: 0.6, wind: P.wind * 0.4, foam: 0, shore: true, surf: Math.min(14, roar), swash: Math.min(6, roar * 0.6), lift: 0, t: time });
+  }
   function frame(now) {
     requestAnimationFrame(frame);
     if (now - last < 12) return; // 60 updates a second is enough on fast displays
     const raw = (now - last) / 1000; last = now;
-    if (rebuild) { build(); if (paused) sea.step(0); }
+    if (rebuild) { build(); if (paused) { if (inTank()) { basin.paint(); basin.drops = 0; frameTank(); } else sea.step(0); } }
     if (!paused) advance(Math.min(raw, 0.05));
     if (raw > 0.024 && raw < 0.5) slow++; else slow = Math.max(0, slow - 0.5); // drop resolution on slower machines
     if (slow > 45 && gfx.scale > 0.45) { gfx.scale *= 0.8; slow = 0; }
-    gfx.resize(); gfx.draw(sea, cam, P, time, drops.length, shore());
+    gfx.resize(); gfx.draw(sea, cam, P, time, inTank() ? basin.drops : drops.length, shore(), inTank() ? basin : null);
     names2D();
   }
   view(); build(); advance(0.02);

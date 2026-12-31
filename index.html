@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <title>Openswell</title>
-<meta name="claude:search" content="Openswell is a full-screen, real-time ocean wave simulation with an open sea, a beach and a rocky shore, by day or under the real night sky, with stars, Moon and planets placed for a chosen date, time and city. Tap the water to make a splash with sound, drag to look around, and change wind, swell, depth, gravity, viscosity and light with sliders. A realistic seascape, also known as a water simulator or wave tank.">
+<meta name="claude:search" content="Openswell is a full-screen, real-time ocean wave simulation with an open sea, a beach, a rocky shore and a wave tank that solves the Navier-Stokes equations, by day or under the real night sky, with stars, Moon and planets placed for a chosen date, time and city. Tap the water to make a splash with sound, drag to look around, and change wind, swell, depth, gravity, viscosity and light with sliders. A realistic seascape, also known as a water simulator or wave tank.">
 <meta name="description" content="A real-time ocean in your browser. Open sea, beach or rocky shore, by day or night. Tap the water to splash.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0d2a3a">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d2a3a'/%3E%3Cpath d='M4 20c5 0 5-7 10-7 4 0 4 4 8 4 3 0 4-2 6-3v11H4z' fill='%2374c8c4'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <canvas id="sea" tabindex="0" role="img" aria-label="Simulated sea. Press Space to splash and the arrow keys to look around."></canvas>
@@ -24,7 +24,7 @@
 </header>
 
 <section id="panel" aria-label="Settings" hidden>
-  <div class="row three" id="place" role="group" aria-label="Place"></div>
+  <div class="row two" id="place" role="group" aria-label="Place"></div>
   <div class="row two" id="time" role="group" aria-label="Time of day"></div>
   <div id="night" hidden>
     <label for="city">Sky over</label>
@@ -49,12 +49,13 @@
 
 <p id="nogl" hidden>This page needs WebGL 2, which this browser has turned off or does not support. Try a current version of Chrome, Edge, Firefox or Safari.</p>
 
-<script src="js/physics.js?v=3"></script>
-<script src="js/shore.js?v=3"></script>
-<script src="js/skydata.js?v=3"></script>
-<script src="js/astro.js?v=3"></script>
-<script src="js/audio.js?v=3"></script>
-<script src="js/render.js?v=3"></script>
-<script src="js/main.js?v=3"></script>
+<script src="js/physics.js?v=4"></script>
+<script src="js/shore.js?v=4"></script>
+<script src="js/skydata.js?v=4"></script>
+<script src="js/astro.js?v=4"></script>
+<script src="js/navier.js?v=4"></script>
+<script src="js/audio.js?v=4"></script>
+<script src="js/render.js?v=4"></script>
+<script src="js/main.js?v=4"></script>
 </body>
 </html>

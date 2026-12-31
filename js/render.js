@@ -280,6 +280,48 @@ in vec3 vC; in float vR; out vec4 o;
 void main(){vec2 p=gl_PointCoord*2.-1.;float r=dot(p,p);if(r>1.)discard;
   o=vec4(vC*(exp(-r*6.)+.2*(1.-r)*(1.-r)),1.);}`;
 
+  // The wave tank, seen from the side in front of the ordinary sky.
+  const TANK_FS = `#version 300 es
+precision highp float;
+in vec2 vP; out vec4 o;
+uniform vec4 uView; uniform float uPaddle,uRes; uniform sampler2D uT;
+${SKY}
+void main(){
+  vec2 p=uView.xy+vP*uView.zw; float px=2.*uView.w/uRes;
+  float bed=max(0.,(p.x-8.)/6.);
+  vec3 lamp=(uHor*.75+uZen*.6+uSunCol*.22)*(1.+1.6*uNight);
+  vec4 c=vec4(0.);
+  vec4 t=texture(uT,p/vec2(24.,5.)); float edge=max(.10,px*7.);
+  float in_=step(uPaddle,p.x)*step(p.x,24.);
+  float w=smoothstep(.42-edge,.42+edge,t.x)*in_;
+  if(w>0.){
+    float dn=max(0.,2.1-p.y),foam=t.y/max(t.x,.01);
+    vec3 deep=vec3(.02,.13,.19),clear=vec3(.12,.50,.52);
+    vec3 col=mix(clear*.8,deep,1.-exp(-dn*1.3))*lamp*1.25;
+    float ray=noise(vec2(p.x*1.4+p.y*.8+uTime*.12,uTime*.15+p.y*.3))*noise(vec2(p.x*3.1+p.y*1.5-uTime*.2,4.));
+    col+=clear*uSunCol*.10*ray*exp(-dn*.9);
+    vec2 g=vec2(dFdx(t.x),dFdy(t.x))/px;
+    col+=(uHor*.5+uSunCol*.18)*smoothstep(.72,.45,t.x)*smoothstep(.0,.25,p.y-bed); // bright line of the surface
+    float bub=smoothstep(.10,.75,foam*(.55+.9*noise(p*9.+uTime*.3)));
+    col=mix(col,(uHor*.75+uZen*.3+uSunCol*.28)*(.82+.25*noise(p*22.)),bub*.93);
+    c=vec4(col,w*mix(.93,1.,bub));
+  }
+  if(p.y<bed){
+    float d=bed-p.y,n=fbm(p*2.2),k=noise(p*42.);
+    vec3 sand=mix(vec3(.46,.35,.22),vec3(.72,.57,.38),n)*(.78+.34*k);
+    sand*=mix(1.,.42,smoothstep(0.,3.2,d))*(1.-.10*smoothstep(.45,.55,noise(vec2(p.x*.4,d*3.+n*1.5))));
+    float under=smoothstep(2.3,1.6,bed);
+    sand*=mix(vec3(1.),vec3(.42,.66,.68),under*exp(-d*.7));
+    c=mix(c,vec4(sand*lamp*1.15,1.),smoothstep(0.,px*1.5,d));
+  }
+  if(p.x<uPaddle){ // the paddle that makes the waves
+    float e=uPaddle-p.x; vec3 m=vec3(.30,.34,.37)*lamp*(e<.12?1.5:.8+.15*step(.5,fract(p.y*1.25)));
+    if(p.y<4.&&p.y>0.)c=vec4(m,1.);
+  }
+  if(c.a<=0.)discard;
+  o=vec4(tone(c.rgb),c.a);
+}`;
+
   const DROP_VS = `#version 300 es
 in vec4 aP; in vec2 aQ; uniform mat4 uVP; uniform float uPx; out float vA,vM;
 void main(){gl_Position=uVP*vec4(aP.xyz,1.);gl_PointSize=clamp(aP.w*uPx/gl_Position.w,1.2,260.);vA=aQ.x;vM=aQ.y;}`;
@@ -349,6 +391,7 @@ void main(){
       this.sea = program(gl, SEA_VS, SEA_FS);
       this.land = program(gl, LAND_VS, LAND_FS);
       this.drop = program(gl, DROP_VS, DROP_FS);
+      this.tank = program(gl, SKY_VS.replace('.99999', '.5'), TANK_FS);
       this.star = program(gl, STAR_VS, STAR_FS);
 
       const C = 300, R = 420, v = new Float32Array((C + 1) * (R + 1) * 2), ix = new Uint32Array(C * R * 6);
@@ -383,6 +426,7 @@ void main(){
       for (const k in mode) gl.texParameteri(gl.TEXTURE_2D, gl['TEXTURE_' + k], mode[k]);
       pic.onload = () => { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, mw); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pic); };
       pic.src = SkyData.milkyWay;
+      this.tex.uT = this.texture(480, gl.CLAMP_TO_EDGE, false, 100);
       this.tex.uB = this.texture(512, gl.REPEAT, this.mips, 768, gl.CLAMP_TO_EDGE);
       this.tex.uQ0 = this.texture(192, gl.REPEAT, false, 128, gl.CLAMP_TO_EDGE);
       this.tex.uQ1 = this.texture(192, gl.REPEAT, false, 128, gl.CLAMP_TO_EDGE);
@@ -433,10 +477,10 @@ void main(){
       return { F, R, U, tx, ty, vp };
     }
 
-    draw(sea, cam, p, time, drops, shore) {
+    draw(sea, cam, p, time, drops, shore, tank) {
       const gl = this.gl, m = this.camera(cam);
-      sea.cascades.forEach((c, i) => { if (i < 2) this.upload('uD' + i, c.disp); this.upload('uN' + i, c.slope); });
-      const sp = sea.splash.active; if (sp) this.upload('uS', sea.splash.tex);
+      if (tank) this.upload('uT', tank.map); else sea.cascades.forEach((c, i) => { if (i < 2) this.upload('uD' + i, c.disp); this.upload('uN' + i, c.slope); });
+      const sp = !tank && sea.splash.active; if (sp) this.upload('uS', sea.splash.tex);
 
       if (shore) {
         if (shore.bedDirty) { this.upload('uB', shore.bed); shore.bedDirty = false; }
@@ -472,7 +516,9 @@ void main(){
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       gl.clear(gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND);
 
-      let u = common(this.sea);
+      let u;
+      if (!tank) {
+      u = common(this.sea);
       gl.uniformMatrix4fv(u.uVP, false, m.vp); gl.uniform3fv(u.uCam, cam.pos);
       gl.uniform1f(u.uYaw, cam.yaw);
       // Keep the fine part of the mesh under the camera even when big waves carry it sideways.
@@ -496,6 +542,7 @@ void main(){
         gl.bindVertexArray(this.landVAO); gl.drawElements(gl.TRIANGLES, this.count, gl.UNSIGNED_INT, 0);
       }
 
+      }
       u = common(this.sky);
       gl.uniform3fv(u.uR, m.R); gl.uniform3fv(u.uU, m.U); gl.uniform3fv(u.uF, m.F); gl.uniform2f(u.uTan, m.tx, m.ty);
       if (N) {
@@ -517,9 +564,16 @@ void main(){
         gl.drawArrays(gl.POINTS, 0, this.starCount); gl.depthMask(true); gl.disable(gl.BLEND);
       }
 
+      const v = tank && tank.view;
+      if (tank) {
+        u = common(this.tank); bind(u); gl.uniform4f(u.uView, v.x, v.y, v.w, v.h); gl.uniform1f(u.uPaddle, tank.xp); gl.uniform1f(u.uRes, this.canvas.height);
+        gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.bindVertexArray(this.skyVAO); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.disable(gl.BLEND); gl.clear(gl.DEPTH_BUFFER_BIT);
+      }
       if (drops > 0) {
         u = common(this.drop);
-        gl.uniformMatrix4fv(u.uVP, false, m.vp); gl.uniform1f(u.uPx, this.canvas.height / m.ty / 2);
+        gl.uniformMatrix4fv(u.uVP, false, v ? new Float32Array([1 / v.w, 0, 0, 0, 0, 1 / v.h, 0, 0, 0, 0, 0, 0, -v.x / v.w, -v.y / v.h, 0, 1]) : m.vp);
+        gl.uniform1f(u.uPx, v ? this.canvas.height / v.h / 2 : this.canvas.height / m.ty / 2);
         gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
         gl.bindVertexArray(this.dropVAO); gl.bindBuffer(gl.ARRAY_BUFFER, this.dropBuf);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.dropData, 0, drops * 6);
